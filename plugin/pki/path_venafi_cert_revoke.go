@@ -65,7 +65,7 @@ func (b *backend) venafiCertRevoke(ctx context.Context, req *logical.Request, d 
 
 	id := d.Get("certificate_uid").(string)
 
-	if exists, err := isCertificateStored(ctx, req, id, role); !exists {
+	if exists, err := isCertificateStored(ctx, req, id, role); !exists && !role.ServiceGenerated {
 		if err != nil {
 			return logical.ErrorResponse(err.Error()), err
 		}

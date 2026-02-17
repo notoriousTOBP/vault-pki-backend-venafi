@@ -677,6 +677,9 @@ func preventReissue(b *backend, ctx context.Context, req *logical.Request, reqDa
 		return logical.ErrorResponse(err.Error())
 	}
 	if certInfo != nil {
+		if role.ServiceGenerated {
+			return checkForExistingCert(b, cl, role, certInfo.Thumbprint, commonName)
+		}
 		b.Logger().Info("Looking for certificate in storage")
 		serialNumber, err := util.AddSeparatorToHexFormattedString(certInfo.Serial, ":")
 		if err != nil {
@@ -717,6 +720,42 @@ func preventReissue(b *backend, ctx context.Context, req *logical.Request, reqDa
 	// so we won't try to open storage and we will issue a new certificate
 	b.Logger().Info("No valid certificate found in local storage. Issuing a new one")
 	return nil
+}
+
+func checkForExistingCert(b *backend, cl *endpoint.Connector, role *roleEntry, thumbPrint, commonName string) *logical.Response {
+	b.Logger().Info("Retrieving certificate from Venafi")
+	keyPass := fmt.Sprintf("t%d-%s.tem.pwd", time.Now().Unix(), util.RandRunes(4))
+	pemCollection, err := (*cl).RetrieveCertificate(&certificate.Request{
+		FetchPrivateKey: true,
+		Thumbprint:      thumbPrint,
+		KeyPassword:     keyPass,
+	})
+	if err != nil {
+		if errors.As(err, &vpkierror.CertEntryNotFound{}) {
+			b.Logger().Debug("No matching certificate found in Venafi")
+			return nil
+		}
+		return logical.ErrorResponse("error reading venafi configuration: " + err.Error())
+	}
+	if pemCollection.PrivateKey == "" {
+		return logical.ErrorResponse("empty private key received from Venafi")
+	}
+	privateKey, err := util.DecryptPkcs8PrivateKey(pemCollection.PrivateKey, keyPass)
+	if err != nil {
+		return logical.ErrorResponse("error decrypting private key: " + err.Error())
+	}
+	pemCollection.PrivateKey = privateKey
+	parsed, err := b.parseCertificateData(pemCollection)
+	if err != nil {
+		return logical.ErrorResponse("error parsing pem certificate: " + err.Error())
+	}
+	// not bothering with cert ID as we're not storing the cert in this case, so the ID/hash is irrelevant
+	certID := ""
+	logResp, err := b.buildLogicalResponse(pemCollection, parsed, role, certID, commonName, false, "")
+	if err != nil {
+		return logical.ErrorResponse("error building response: " + err.Error())
+	}
+	return logResp
 }
 
 func preventReissueLocal(b *backend, ctx context.Context, req *logical.Request, reqData *requestData, role *roleEntry, certId string, data *framework.FieldData) *logical.Response {
